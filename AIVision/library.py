@@ -59,11 +59,50 @@ class AIVision:
 
     def __init__(self, base_url: str = None, api_key: str = None, platform: Platforms = Platforms.Ollama,
                  model: str = None, image_detail: str = None, image_dpi: int = 72, simple_response: bool = True,
-                 initialize: bool = True, system_prompt: str = None):
+                 initialize: bool = True, system_prompt: str = None, media_transport: str = None):
+        """Library import arguments
+
+        ``base_url``: (optional) OpenAI-compatible API endpoint, overrides the ``platform`` default
+
+        ``api_key``: (optional) API key, required by OpenAI, Perplexity, Gemini and Manual platforms
+
+        ``platform``: (optional) AI platform preset (Ollama, DockerModel, OpenAI, Perplexity, Gemini, Manual),
+                      default is _Ollama_
+
+        ``model``: (optional) Model name, overrides the ``platform`` default
+
+        ``image_detail``: (optional) Image detail level for vision models
+
+        ``image_dpi``: (optional) DPI used when encoding images, default is _72_
+
+        ``simple_response``: (optional) Return only the response text, default is _True_
+
+        ``initialize``: (optional) Initialize the API client on import, default is _True_
+
+        ``system_prompt``: (optional) Overrides the built-in AI system prompt
+
+        ``media_transport``: (optional) How audio and video attachments are placed into the request.
+        The files themselves are always sent as-is (base64, no conversion). Supported values:
+        - ``input_audio`` - audio as OpenAI ``input_audio`` parts, video as ``file`` parts (OpenAI style)
+        - ``image_url`` - audio and video as ``image_url`` parts with a base64 data URI
+          (required by Gemini, including Vertex AI OpenAI-compatible endpoints)
+        - ``file`` - audio and video as ``file`` parts with a base64 data URI
+
+        If not set, the platform default is used: ``input_audio`` for OpenAI, ``image_url`` for Gemini.
+        For other platforms (incl. Manual) ``image_url`` is used when the model name contains ``gemini``,
+        otherwise ``input_audio``. Many endpoints silently drop content parts they do not support, so if
+        the model answers as if no audio/video was attached, try a different value.
+
+        *Examples*:
+        | Library | AIVision | platform=OpenAI | api_key=%{OPENAI_API_KEY} |
+        | Library | AIVision | platform=Manual | model=gemini-2.5-flash | base_url=https://my-gateway/v1 | api_key=%{TOKEN} |
+        | Library | AIVision | platform=Manual | model=my-model | base_url=https://my-gateway/v1 | api_key=%{TOKEN} | media_transport=file |
+        """
 
         self.genai = GenAI(base_url=base_url, api_key=api_key, platform=platform,
                            model=model, image_detail=image_detail, image_dpi=image_dpi,
-                           simple_response=simple_response, initialize=initialize, system_prompt=system_prompt)
+                           simple_response=simple_response, initialize=initialize, system_prompt=system_prompt,
+                           media_transport=media_transport)
         self.OUTPUT_DIR = _get_rf_output_dir()
 
     @keyword
@@ -77,7 +116,13 @@ class AIVision:
         ``instructions``: (required) Instructions to be verified
 
         Notes:
-        - Non-image attachments are read as text by default (including unknown extensions).
+        - Audio files (wav, mp3, m4a, aac, ogg, oga, opus, flac, aif, aiff, weba) and video files
+          (mp4, m4v, mov, webm, mkv, avi, mpeg, mpg, wmv, flv, 3gp) are attached as-is, without any
+          conversion. How they are placed into the request is controlled by the ``media_transport``
+          library import argument. The model/endpoint must support audio/video input.
+        - Avoid stating the expected answer in ``instructions`` when verifying audio/video: if the endpoint
+          drops the media, a model told e.g. that speech is in Slovak may just agree without hearing anything.
+        - Other non-image attachments are read as text by default (including unknown extensions).
         - PDFs are parsed for text using PyMuPDF (fitz); if no text is found and a vision model is used,
           the library attempts to render PDF pages as images using PyMuPDF (fitz).
 
@@ -90,6 +135,10 @@ class AIVision:
 
         | @{files}  = | Create List | /path/to/image.png | /path/to/log.txt |
         | Verify That | ${files} | The log mentions the element shown in the image. |
+
+        | Verify That | /path/to/recording.m4a | Speech in this recording is in Slovak language. |
+
+        | Verify That | /path/to/screen-recording.mp4 | The video shows a successful login. |
         """
         paths = self._normalize_paths(file_paths)
         image_paths, attachment_paths = self._split_image_and_attachment_paths(paths)
