@@ -26,6 +26,38 @@ import tempfile
 
 
 class AttachmentProcessor:
+    # Audio files are attached to the request as-is (no conversion), as `input_audio` content parts.
+    # Values: (MIME type, `input_audio.format` value)
+    AUDIO_TYPES = {
+        ".wav": ("audio/wav", "wav"),
+        ".mp3": ("audio/mpeg", "mp3"),
+        ".m4a": ("audio/mp4", "m4a"),
+        ".aac": ("audio/aac", "aac"),
+        ".ogg": ("audio/ogg", "ogg"),
+        ".oga": ("audio/ogg", "ogg"),
+        ".opus": ("audio/opus", "opus"),
+        ".flac": ("audio/flac", "flac"),
+        ".aif": ("audio/aiff", "aiff"),
+        ".aiff": ("audio/aiff", "aiff"),
+        ".weba": ("audio/webm", "webm"),
+    }
+
+    # Video files are attached to the request as-is (no conversion), as `file` content parts
+    # carrying a base64 data URI.
+    VIDEO_TYPES = {
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm",
+        ".mkv": "video/x-matroska",
+        ".avi": "video/x-msvideo",
+        ".mpeg": "video/mpeg",
+        ".mpg": "video/mpeg",
+        ".wmv": "video/x-ms-wmv",
+        ".flv": "video/x-flv",
+        ".3gp": "video/3gpp",
+    }
+
     def __init__(self, supports_vision: bool,
                  max_bytes: int = 200_000,
                  max_chars: int = 200_000,
@@ -40,6 +72,21 @@ class AttachmentProcessor:
         filename = os.path.basename(attachment_path)
         ext = os.path.splitext(attachment_path)[1].lower()
         mime_type = self._guess_mime_type(ext)
+
+        if ext in self.AUDIO_TYPES:
+            header = self._format_attachment_header(filename, mime_type, size, "audio", False)
+            return [
+                {"type": "text", "text": header + "[Audio file attached as-is in the next content part]"},
+                {"type": "audio", "audio_path": attachment_path,
+                 "mime_type": mime_type, "format": self.AUDIO_TYPES[ext][1]},
+            ]
+
+        if ext in self.VIDEO_TYPES:
+            header = self._format_attachment_header(filename, mime_type, size, "video", False)
+            return [
+                {"type": "text", "text": header + "[Video file attached as-is in the next content part]"},
+                {"type": "video", "video_path": attachment_path, "mime_type": mime_type},
+            ]
 
         if ext == ".pdf":
             text, truncated, ok = self._read_pdf_text(attachment_path)
@@ -136,6 +183,12 @@ class AttachmentProcessor:
             return []
 
     @staticmethod
+    def read_file_base64(path: str) -> str:
+        """Reads the whole file (no truncation, no conversion) and returns it base64-encoded."""
+        with open(path, "rb") as file_handle:
+            return base64.b64encode(file_handle.read()).decode("ascii")
+
+    @staticmethod
     def _read_file_bytes(path: str, max_bytes: int):
         with open(path, "rb") as file_handle:
             data = file_handle.read(max_bytes + 1)
@@ -144,8 +197,12 @@ class AttachmentProcessor:
             data = data[:max_bytes]
         return data, truncated
 
-    @staticmethod
-    def _guess_mime_type(ext: str) -> str:
+    @classmethod
+    def _guess_mime_type(cls, ext: str) -> str:
+        if ext in cls.AUDIO_TYPES:
+            return cls.AUDIO_TYPES[ext][0]
+        if ext in cls.VIDEO_TYPES:
+            return cls.VIDEO_TYPES[ext]
         mime_types = {
             ".txt": "text/plain",
             ".log": "text/plain",

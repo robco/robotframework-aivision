@@ -34,9 +34,19 @@ class AIPlatform:
     DEFAULT_IMG_DETAIL = "high"
     DEFAULT_IMAGE_DPI = 72
 
+    # How audio/video attachments are placed into the chat completion request:
+    # - input_audio: audio as OpenAI `input_audio` parts, video as `file` parts (OpenAI style)
+    # - image_url:   audio and video as `image_url` parts carrying a base64 data URI
+    #                (required by Gemini / Vertex AI OpenAI-compatible endpoints)
+    # - file:        audio and video as `file` parts carrying a base64 data URI
+    MEDIA_TRANSPORT_INPUT_AUDIO = "input_audio"
+    MEDIA_TRANSPORT_IMAGE_URL = "image_url"
+    MEDIA_TRANSPORT_FILE = "file"
+    MEDIA_TRANSPORTS = (MEDIA_TRANSPORT_INPUT_AUDIO, MEDIA_TRANSPORT_IMAGE_URL, MEDIA_TRANSPORT_FILE)
+
     def __init__(self, platform: Platforms = None, base_url: str = None,
                  api_key: str = None, model: str = None, image_detail: str = DEFAULT_IMG_DETAIL,
-                 image_dpi: int = DEFAULT_IMAGE_DPI):
+                 image_dpi: int = DEFAULT_IMAGE_DPI, media_transport: str = None):
         """
         Initialize AI platform configuration.
 
@@ -47,6 +57,9 @@ class AIPlatform:
             model: Model name (overrides platform default)
             image_detail: Image detail level for vision models
             image_dpi: DPI used when encoding images for AI model attachments
+            media_transport: How audio/video attachments are sent (input_audio, image_url, file).
+                If not set, the platform default is used; when the platform has none, ``image_url``
+                is used for Gemini models and ``input_audio`` otherwise.
         """
         self.platform = platform
         self.base_url = base_url or (platform.value["default_base_url"] if platform else None)
@@ -55,10 +68,31 @@ class AIPlatform:
         self.image_dpi = image_dpi
         self.api_key = api_key
         self.supports_vision = platform.value.get("supports_vision", False) if platform else False
+        self.media_transport = self._resolve_media_transport(media_transport, platform, self.model)
 
         # Validate API key requirement
         if platform and platform.value.get("api_key_required", False) and not api_key:
             raise ValueError(f"{platform.name} requires an API key")
+
+    @classmethod
+    def _resolve_media_transport(cls, media_transport: str, platform: Platforms, model: str) -> str:
+        if media_transport:
+            value = str(media_transport).strip().lower()
+            if value not in cls.MEDIA_TRANSPORTS:
+                raise ValueError(f"Unsupported media_transport '{media_transport}'. "
+                                 f"Supported values: {', '.join(cls.MEDIA_TRANSPORTS)}")
+            return value
+
+        platform_default = platform.value.get("media_transport") if platform else None
+        if platform_default:
+            return platform_default
+
+        # Gemini models (e.g. via Vertex AI or a gateway configured as Manual platform) silently ignore
+        # `input_audio` and `file` parts on their OpenAI-compatible endpoints, only `image_url` data URIs work.
+        if model and "gemini" in model.lower():
+            return cls.MEDIA_TRANSPORT_IMAGE_URL
+
+        return cls.MEDIA_TRANSPORT_INPUT_AUDIO
 
 
 class GenAI:
@@ -70,9 +104,9 @@ class GenAI:
     AUTOMATOR_INSTRUCTION = """
 You are a response system for Robot Framework, specialized in test automation.
 Your task is to evaluate an input instruction (assertion) against one or more provided images
-and any provided file attachments (text, logs, source code, PDFs).
+and any provided file attachments (text, logs, source code, PDFs, audio, video).
 You must verify whether the assertion holds true based on the visual content of the images
-and the contents of any attachments.
+and the contents of any attachments (for audio and video, what can be heard and seen in them).
 Make sure you observe images in every detail - all the logos, texts, titles, buttons, elements, inputs.
 
 Your response must be strictly formatted like this:
@@ -118,7 +152,8 @@ Ensure no other text is provided in the response.
                  api_key: str = None, model: str = None, image_detail: str = None,
                  image_dpi: int = AIPlatform.DEFAULT_IMAGE_DPI, simple_response: bool = True,
                  initialize: bool = True,
-                 system_prompt: str = AUTOMATOR_INSTRUCTION):
+                 system_prompt: str = AUTOMATOR_INSTRUCTION,
+                 media_transport: str = None):
         """
         Initialize GenAI instance.
 
@@ -132,6 +167,8 @@ Ensure no other text is provided in the response.
             simple_response: Return simplified responses
             initialize: Initialize client immediately
             system_prompt: Main AI System prompt specifying Gen AI behavior
+            media_transport: How audio/video attachments are sent to the model
+                (input_audio, image_url, file). Defaults to the platform/model specific value.
         """
         self.client = None
         self.simple_response = simple_response
@@ -147,7 +184,8 @@ Ensure no other text is provided in the response.
             api_key=api_key,
             model=model,
             image_detail=image_detail,
-            image_dpi=image_dpi
+            image_dpi=image_dpi,
+            media_transport=media_transport
         )
         self.attachments = AttachmentProcessor(supports_vision=self.ai_platform.supports_vision)
 
@@ -184,6 +222,7 @@ Ensure no other text is provided in the response.
             instructions: Test assertion instructions
             image_paths: List of image file paths to analyze
             attachment_paths: Optional list of non-image file paths to analyze
+                (text, PDF, audio, video)
 
         Returns:
             AI-generated response
@@ -269,6 +308,8 @@ Ensure no other text is provided in the response.
         """
         Convert custom message format to OpenAI-compatible format.
         Handles image paths by converting them to base64 data URIs.
+        Audio and video files are sent as-is (no conversion); the content part type depends on
+        the configured media transport (see `AIPlatform.MEDIA_TRANSPORTS`).
 
         Args:
             messages: List of messages in custom format
@@ -297,6 +338,11 @@ Ensure no other text is provided in the response.
                                 "detail": self.ai_platform.detail
                             }
                         })
+                elif item.get("type") == "audio":
+                    formatted_content.append(self._format_media_part(
+                        item["audio_path"], item["mime_type"], audio_format=item.get("format")))
+                elif item.get("type") == "video":
+                    formatted_content.append(self._format_media_part(item["video_path"], item["mime_type"]))
                 elif item.get("type") == "text":
                     formatted_content.append({
                         "type": "text",
@@ -309,6 +355,37 @@ Ensure no other text is provided in the response.
             })
 
         return formatted_messages
+
+    def _format_media_part(self, path: str, mime_type: str, audio_format: str = None) -> dict:
+        """
+        Build the content part for an audio or video file, attached as-is (no conversion).
+
+        Args:
+            path: Path to the media file
+            mime_type: MIME type of the media file
+            audio_format: `input_audio.format` value; set only for audio files
+
+        Returns:
+            OpenAI-compatible content part
+        """
+        transport = self.ai_platform.media_transport
+        data = AttachmentProcessor.read_file_base64(path)
+
+        if transport == AIPlatform.MEDIA_TRANSPORT_INPUT_AUDIO and audio_format:
+            return {
+                "type": "input_audio",
+                "input_audio": {"data": data, "format": audio_format}
+            }
+
+        data_uri = f"data:{mime_type};base64,{data}"
+        if transport == AIPlatform.MEDIA_TRANSPORT_IMAGE_URL:
+            return {"type": "image_url", "image_url": {"url": data_uri}}
+
+        # `file` transport, and video with `input_audio` transport (OpenAI has no dedicated video part)
+        return {
+            "type": "file",
+            "file": {"filename": os.path.basename(path), "file_data": data_uri}
+        }
 
     @staticmethod
     def _encode_image_to_base64(image_path: str, dpi: int = AIPlatform.DEFAULT_IMAGE_DPI) -> str:

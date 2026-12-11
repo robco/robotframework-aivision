@@ -1,3 +1,4 @@
+1.4.0,   2026-12-11 -- Added support for audio and video file attachments (sent to the model as-is, without conversion), media_transport import argument (input_audio, image_url, file) with OpenAI/Gemini aware defaults
 1.3.0,   2026-05-25 -- Look and Feel layout comparison assertion strategy improved and made more robust
 1.2.0,   2026-02-24 -- Image size optimizations, additional_instructions can now be passed to look and feel check keyword
 1.1.2,   2026-02-09 -- Improved debug logging

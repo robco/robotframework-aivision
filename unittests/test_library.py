@@ -91,8 +91,17 @@ class TestAIVision:
                 image_dpi=72,
                 simple_response=True,
                 initialize=True,
-                system_prompt=None
+                system_prompt=None,
+                media_transport=None
             )
+
+    def test_init_passes_media_transport(self, mock_genai):
+        """Test media_transport import argument is passed to GenAI"""
+        with patch('AIVision.library._get_rf_output_dir', return_value='/mock/output/dir'):
+            AIVision(api_key="test_key", media_transport="image_url")
+
+            from AIVision.library import GenAI
+            assert GenAI.call_args.kwargs["media_transport"] == "image_url"
 
     def test_init_with_custom_image_dpi(self, mock_genai):
         """Test initialization with custom image DPI"""
@@ -137,6 +146,17 @@ class TestAIVision:
             instructions="Verify that: Log references the element shown in the image",
             image_paths=["/path/to/image.png"],
             attachment_paths=["/path/to/test.log"]
+        )
+
+    def test_verify_that_with_audio_and_video(self, library, mock_genai):
+        """Test verify_that passes audio and video files on as attachments"""
+        paths = ["/path/to/image.png", "/path/to/recording.m4a", "/path/to/clip.mp4"]
+        library.verify_that(paths, "The recording describes what the clip shows")
+
+        mock_genai.generate_ai_response.assert_called_once_with(
+            instructions="Verify that: The recording describes what the clip shows",
+            image_paths=["/path/to/image.png"],
+            attachment_paths=["/path/to/recording.m4a", "/path/to/clip.mp4"]
         )
 
     def test_verify_that_only_attachments(self, library, mock_genai):

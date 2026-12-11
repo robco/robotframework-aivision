@@ -43,7 +43,8 @@ class Platforms(Enum):
         "default_model": "gpt-5.2",
         "default_base_url": "https://api.openai.com/v1",
         "api_key_required": True,
-        "supports_vision": True
+        "supports_vision": True,
+        "media_transport": "input_audio"
     }
 
     Perplexity = {
@@ -57,7 +58,8 @@ class Platforms(Enum):
         "default_model": "gemini-2.5-flash",
         "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "api_key_required": True,
-        "supports_vision": True
+        "supports_vision": True,
+        "media_transport": "image_url"
     }
 
     Manual = {
